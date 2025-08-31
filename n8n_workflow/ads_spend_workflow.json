@@ -1,0 +1,220 @@
+{
+  "name": "Ads Spend Workflow - PostgreSQL Simple",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Start",
+      "type": "n8n-nodes-base.start",
+      "typeVersion": 1,
+      "position": [
+        -660,
+        100
+      ],
+      "id": "a105941f-0dca-4dfe-93a5-81b970e1afd8"
+    },
+    {
+      "parameters": {
+        "url": "https://drive.google.com/uc?export=download&id=1RXj_3txgmyX2Wyt9ZwM7l4axfi5A6EC-",
+        "responseFormat": "file",
+        "options": {}
+      },
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        -400,
+        100
+      ],
+      "id": "b332a2dc-fa30-466e-a40d-bcd26b0e815f"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "python",
+        "pythonCode": "import csv, io, base64\nfrom datetime import datetime, timezone\n\nBINARY_PROP = \"data\"\n\n# Obtener datos\nif not items:\n    return [{\"json\": {\"error\": \"No items\"}}]\n\n# Buscar el item que tiene binary data\nbinary_item = None\nfor idx, item in enumerate(items):\n    if 'binary' in item and item['binary'] is not None:\n        binary_item = item\n        break\n\nif binary_item is None:\n    return [{\"json\": {\"error\": \"No se encontró item con binary data\", \"total_items\": len(items)}}]\n\n# Acceso directo\ntry:\n    py_binary = binary_item[\"binary\"]\n    blob = py_binary[BINARY_PROP]\n    b64 = blob[\"data\"]\n    source_file_name = blob.get(\"fileName\", \"ads_spend.csv\")\nexcept Exception as e:\n    return [{\"json\": {\"error\": f\"Error accediendo datos: {str(e)}\"}}]\n\nif not isinstance(b64, str):\n    return [{\"json\": {\"error\": \"Base64 data no es string\"}}]\n\ntry:\n    raw = base64.b64decode(b64, validate=False)\n    csv_text = raw.decode(\"utf-8\", errors=\"ignore\")\n    \n    # Procesar CSV - TODAS las filas\n    reader = csv.DictReader(io.StringIO(csv_text))\n    load_date = datetime.now(timezone.utc).isoformat()\n    processed_records = []\n    \n    # Procesar TODAS las filas del CSV (sin límite)\n    for i, row in enumerate(reader):\n        # Usar datos directos del CSV\n        record = {\n            \"date\": row.get(\"date\", \"\"),\n            \"platform\": row.get(\"platform\", \"\"),\n            \"account\": row.get(\"account\", \"\"),\n            \"campaign\": row.get(\"campaign\", \"\"),\n            \"country\": row.get(\"country\", \"\"),\n            \"device\": row.get(\"device\", \"\"),\n            \"spend\": row.get(\"spend\", \"0\"),\n            \"clicks\": row.get(\"clicks\", \"0\"),\n            \"impressions\": row.get(\"impressions\", \"0\"),\n            \"conversions\": row.get(\"conversions\", \"0\"),\n            \"load_date\": load_date,\n            \"source_file_name\": source_file_name\n        }\n        processed_records.append(record)\n    \n    # Info de debug final\n    debug_info = {\n        \"debug\": {\n            \"total_processed\": len(processed_records),\n            \"source_file\": source_file_name,\n            \"csv_total_lines\": len(csv_text.split('\\n')),\n            \"fieldnames\": reader.fieldnames\n        }\n    }\n    \n    # Retornar TODOS los datos del CSV\n    result = [{\"json\": record} for record in processed_records]\n    result.append({\"json\": debug_info})\n    \n    return result\n    \nexcept Exception as e:\n    return [{\"json\": {\"error\": f\"Error procesando CSV: {str(e)}\"}}]\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -100,
+        100
+      ],
+      "id": "cf0c13ec-77f6-476d-be66-fb113b87aa2d",
+      "name": "Process CSV Data"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CREATE TABLE IF NOT EXISTS ads_spend (\n    date VARCHAR NOT NULL,\n    platform VARCHAR NOT NULL,\n    account VARCHAR NOT NULL,\n    campaign VARCHAR NOT NULL,\n    country VARCHAR NOT NULL,\n    device VARCHAR NOT NULL,\n    spend DECIMAL,\n    clicks INTEGER,\n    impressions INTEGER,\n    conversions INTEGER,\n    load_date TIMESTAMP,\n    source_file_name VARCHAR,\n    PRIMARY KEY (date, platform, account, campaign, country, device)\n);",
+        "credentials": {
+          "postgres": {
+            "id": "postgres-creds",
+            "name": "PostgreSQL Credentials"
+          }
+        }
+      },
+      "name": "Create Table",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        200,
+        100
+      ],
+      "id": "create-table",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Debug: ver todos los items que llegan\nconst allItems = $input.all();\nconsole.log('Total items received:', allItems.length);\n\nallItems.forEach((item, index) => {\n  console.log(`Item ${index}:`, JSON.stringify(item.json, null, 2));\n});\n\n// Pasar todos los items que no tengan debug\nconst dataItems = allItems.filter(item => {\n  const hasDebug = !!item.json.debug;\n  const hasError = !!item.json.error;\n  console.log(`Item has debug: ${hasDebug}, has error: ${hasError}`);\n  return !hasDebug && !hasError;\n});\n\nconsole.log('Filtered items count:', dataItems.length);\nreturn dataItems;"
+      },
+      "name": "Filter Valid Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        350,
+        100
+      ],
+      "id": "filter-valid-data"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar consultas SQL preservando TODOS los valores reales del CSV\nconst items = $input.all();\nconst queries = [];\n\nconsole.log('Items para SQL:', items.length);\n\nfor (const item of items) {\n  const data = item.json;\n  \n  console.log('Procesando item completo:', JSON.stringify(data, null, 2));\n  console.log('Valores individuales:');\n  console.log(`  date: '${data.date}' (type: ${typeof data.date})`);\n  console.log(`  platform: '${data.platform}' (type: ${typeof data.platform})`);\n  console.log(`  account: '${data.account}' (type: ${typeof data.account})`);\n  console.log(`  spend: '${data.spend}' (type: ${typeof data.spend})`);\n  \n  // Función que PRESERVA valores reales y solo escapa comillas\n  const preserveAndEscape = (val) => {\n    // Si el valor es real y válido, solo escapar comillas\n    if (val !== undefined && val !== null && String(val) !== 'undefined' && val !== '') {\n      return String(val).replace(/'/g, \"''\");\n    }\n    // Solo para valores realmente vacíos, devolver string vacío\n    return '';\n  };\n  \n  // Para números: preservar valores reales\n  const preserveNumber = (val) => {\n    if (val !== undefined && val !== null && String(val) !== 'undefined' && val !== '') {\n      const num = parseFloat(val);\n      return isNaN(num) ? 0 : num;\n    }\n    return 0;\n  };\n  \n  // Función especial SOLO para timestamps\n  const fixTimestamp = (val) => {\n    if (val === undefined || val === null || String(val) === 'undefined' || val === '') {\n      return new Date().toISOString();\n    }\n    return String(val);\n  };\n  \n  // Crear query con valores preservados\n  const dateVal = preserveAndEscape(data.date);\n  const platformVal = preserveAndEscape(data.platform);\n  const accountVal = preserveAndEscape(data.account);\n  const campaignVal = preserveAndEscape(data.campaign);\n  const countryVal = preserveAndEscape(data.country);\n  const deviceVal = preserveAndEscape(data.device);\n  const spendVal = preserveNumber(data.spend);\n  const clicksVal = preserveNumber(data.clicks);\n  const impressionsVal = preserveNumber(data.impressions);\n  const conversionsVal = preserveNumber(data.conversions);\n  const loadDateVal = fixTimestamp(data.load_date);\n  const sourceFileVal = preserveAndEscape(data.source_file_name);\n  \n  console.log('Valores procesados:');\n  console.log(`  dateVal: '${dateVal}', platformVal: '${platformVal}', accountVal: '${accountVal}', spendVal: ${spendVal}`);\n  \n  const query = `INSERT INTO ads_spend (date, platform, account, campaign, country, device, spend, clicks, impressions, conversions, load_date, source_file_name) \n  VALUES ('${dateVal}', '${platformVal}', '${accountVal}', '${campaignVal}', '${countryVal}', '${deviceVal}', ${spendVal}, ${clicksVal}, ${impressionsVal}, ${conversionsVal}, '${loadDateVal}', '${sourceFileVal}')\n  ON CONFLICT (date, platform, account, campaign, country, device) DO NOTHING;`;\n  \n  console.log('Query final:', query);\n  \n  queries.push({ query });\n}\n\nconsole.log('Total queries generadas:', queries.length);\nreturn queries.map(q => ({ json: q }));"
+      },
+      "name": "Generate SQL Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        550,
+        100
+      ],
+      "id": "generate-sql"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.query }}",
+        "credentials": {
+          "postgres": {
+            "id": "postgres-creds",
+            "name": "PostgreSQL Credentials"
+          }
+        }
+      },
+      "name": "Execute SQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        750,
+        100
+      ],
+      "id": "execute-sql"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n    COUNT(*) as total_rows,\n    COUNT(DISTINCT platform) as platforms,\n    SUM(spend) as total_spend,\n    MIN(load_date) as first_load,\n    MAX(load_date) as last_load\nFROM ads_spend;",
+        "credentials": {
+          "postgres": {
+            "id": "postgres-creds",
+            "name": "PostgreSQL Credentials"
+          }
+        }
+      },
+      "name": "Get Statistics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        800,
+        100
+      ],
+      "id": "get-stats"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Process CSV Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process CSV Data": {
+      "main": [
+        [
+          {
+            "node": "Create Table",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Filter Valid Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Table": {
+      "main": []
+    },
+    "Filter Valid Data": {
+      "main": [
+        [
+          {
+            "node": "Generate SQL Queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate SQL Queries": {
+      "main": [
+        [
+          {
+            "node": "Execute SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute SQL": {
+      "main": [
+        [
+          {
+            "node": "Get Statistics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "postgres-simple-v1",
+  "meta": {
+    "instanceId": "postgres-simple-instance"
+  },
+  "id": "postgresSimpleWorkflow123",
+  "tags": []
+}
